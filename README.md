@@ -1,58 +1,149 @@
-# Whiteboard App (Excalidraw-Inspired)
+# Whiteboard
 
-A high-performance whiteboard application inspired by [Excalidraw](https://excalidraw.com), engineered with an object-oriented instance model, dynamic containment hierarchy, and manager class synchronization.
+**A hand-drawn style whiteboard where shapes nest inside each other automatically, built twice: as an Angular 22 web app with a FastAPI backend, and as a native Rust desktop app on Zed's GPUI.**
 
-## Tech Stack
-- **Frontend**: Angular 22 (Zoneless with `provideZonelessChangeDetection()`, Signals reactive state)
-- **Rendering**: HTML5 Canvas with [Rough.js](https://roughjs.com/) for hand-drawn aesthetic
-- **Backend**: FastAPI (Python 3.13+) with async SQLAlchemy 2.0 & WebSockets
-- **Database**: PostgreSQL with single-table design (`managerclasshash`, `parentclass`)
+![Angular](https://img.shields.io/badge/Angular-22-DD0031?logo=angular&logoColor=white)
+![TypeScript](https://img.shields.io/badge/TypeScript-6-3178C6?logo=typescript&logoColor=white)
+![Signals](https://img.shields.io/badge/Zoneless-Signals-DD0031)
+![Rough.js](https://img.shields.io/badge/Canvas-Rough.js-555)
+![FastAPI](https://img.shields.io/badge/FastAPI-WebSockets-009688?logo=fastapi&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-GPUI-000000?logo=rust&logoColor=white)
+![SQLite](https://img.shields.io/badge/SQLite-rusqlite-003B57?logo=sqlite&logoColor=white)
 
----
-
-## Architecture Highlights
-- **OOP Instance Model**: Every shape (`RectangleElement`, `EllipseElement`, `PolygonElement`, `ArrowElement`, `TextElement`) inherits from `CommonObjectClass` and `BasePolygonElement`.
-- **Instance Lifecycle**: Supports `resetInstance()`, `removeInstance()`, and `updateProperties()` (color, stroke width, styles, font size).
-- **Dynamic Parent-Child & Inversion**:
-  - Small box placed within a large box automatically becomes a child.
-  - Moving a parent moves all child instances proportionally.
-  - When a child element expands beyond its parent, **dynamic inversion** occurs (child becomes parent).
-- **ManagerClass Pattern**:
-  - Only the **outermost bounding polygon** in a hierarchy tree receives the `ManagerClass` role and generates the deterministic `managerclasshash`.
-  - All nested child instances carry this `managerclasshash` and immediate `parentclass` (nullable).
-- **Single-Table Database Schema**: Only one `canvas_elements` table stores all board elements, spatial coordinates, properties JSONB, and hierarchy pointers.
+<!-- TODO: add a screenshot or short GIF of the web app at docs/screenshot.png -->
+![Whiteboard screenshot](docs/screenshot.png)
 
 ---
 
-## Quick Start
+## Tech stack
 
-### 1. Start PostgreSQL (Docker)
+| Layer | Web | Desktop |
+| --- | --- | --- |
+| UI | Angular 22, standalone components, zoneless change detection, Signals | Rust, [GPUI](https://www.gpui.rs/) (the UI framework behind the Zed editor) |
+| Rendering | HTML5 Canvas with [Rough.js](https://roughjs.com/) for the hand-drawn look | GPU rendering through GPUI |
+| Backend | FastAPI, async SQLAlchemy 2.0, Pydantic v2, WebSockets | None, runs fully offline |
+| Storage | PostgreSQL 16 (falls back to SQLite automatically) | SQLite via `rusqlite`, same single-table schema |
+| Tests | Vitest (frontend), pytest (hierarchy rules) | `cargo test` (hierarchy, layering, storage) |
+
+## Features
+
+- **Shapes and text:** rectangles, diamonds and polygons, ellipses, arrows and multiline text, drawn in a sketchy Rough.js style.
+- **Automatic nesting:** draw a small shape inside a bigger one and it becomes its child. Move the parent and its children move with it.
+- **Dynamic inversion:** resize a child until it encloses its parent and the two swap roles.
+- **Manager hierarchy:** the outermost shape in each group owns a deterministic `managerclasshash` that every nested shape carries, so a whole group can be queried and synced as one.
+- **Hierarchy tree sidebar:** a collapsible tree that shows how every shape on the board is nested.
+- **Layering that respects nesting:** bring forward or send back with `]` and `[` (add Ctrl, Cmd or Shift to go all the way), and containers always stay behind their children.
+- **Clip to container:** turn on clipping so child shapes are cut off at their container's edge.
+- **Properties panel:** edit stroke and fill colour, stroke width and style, and font size, or reset a shape to its defaults.
+- **Infinite canvas:** pan with the hand tool or by holding Space, and zoom with the mouse wheel or the toolbar.
+- **Live collaboration:** a per-board WebSocket channel broadcasts changes to everyone else viewing the same board.
+- **Saving:** autosave with a save-status indicator, backed by a REST bulk-sync endpoint on the web and local SQLite on desktop.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Web["Angular 22 (zoneless + Signals)"]
+        UI["Toolbar, properties panel, tree sidebar"] --> Canvas["Canvas + Rough.js renderer"]
+        Canvas --> Model["OOP element model + ManagerClass"]
+        Model --> Sync["Sync service (REST + WebSocket)"]
+    end
+    subgraph API["FastAPI"]
+        REST["REST: /boards/{id}/elements"]
+        WS["WebSocket: /boards/{id}/live"]
+    end
+    Sync <--> REST
+    Sync <--> WS
+    REST --> DB[("PostgreSQL: canvas_elements")]
+
+    subgraph Desktop["Rust + GPUI desktop app"]
+        View["WhiteboardView"] --> State["CanvasState"] --> SQLite[("SQLite: same schema")]
+    end
+```
+
+Every shape is a class instance (`RectangleElement`, `EllipseElement`, `PolygonElement`, `ArrowElement`, `TextElement`) built on a shared `CommonObjectClass`, and the whole board lives in one `canvas_elements` table with `parentclass` and `managerclasshash` pointers. The desktop app models the same ideas the Rust way, with a tagged `ShapeKind` enum in a contiguous `Vec` and typed `ElementId`s instead of pointers.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the class diagram, containment rules and database schema, and [desktop/README.md](desktop/README.md) for the Rust design notes.
+
+## Project structure
+
+```
+whiteboard/
+├── frontend/   Angular 22 web app
+├── backend/    FastAPI REST + WebSocket API
+├── desktop/    Rust + GPUI native desktop app
+└── docker-compose.yml   PostgreSQL 16 for local development
+```
+
+## Getting started
+
+### Web app
+
+**1. Start PostgreSQL** (optional: the backend falls back to a local SQLite file if Postgres isn't reachable)
+
 ```bash
 docker compose up -d
 ```
 
-### 2. Start FastAPI Backend
+**2. Start the backend**
+
 ```bash
 cd backend
-source venv/bin/activate
+python -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
 python run.py
 ```
-API Documentation will be accessible at: `http://localhost:8000/docs`
 
-### 3. Start Angular 22 Frontend
+The API runs at `http://localhost:8000`, with interactive docs at `http://localhost:8000/docs`.
+
+**3. Start the frontend**
+
 ```bash
 cd frontend
-export PATH="$HOME/.nvm/versions/node/v24.18.0/bin:$PATH"
+npm install
 npm start
 ```
-Whiteboard will be accessible at: `http://localhost:4200`
 
----
+Open `http://localhost:4200`.
 
-## Testing
-To run backend hierarchy containment and cycle tests:
+### Desktop app
+
+Needs a recent Rust toolchain. Developed on macOS.
+
 ```bash
-PYTHONPATH=backend backend/venv/bin/pytest backend/test_hierarchy.py
+cd desktop
+cargo run --release
 ```
-# whiteboard
+
+Boards are saved to a local `whiteboard_desktop.db` file.
+
+## Tests
+
+```bash
+# Backend hierarchy rules (hash determinism, containment, cycle detection)
+PYTHONPATH=backend pytest backend/test_hierarchy.py
+
+# Desktop hierarchy, layering and SQLite round-trip
+cd desktop && cargo test
+
+# Frontend
+cd frontend && npm test
+```
+
+## API
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/boards/{board_id}/elements` | Load every element on a board |
+| `POST` | `/api/v1/boards/{board_id}/elements/bulk-sync` | Upsert elements and their hierarchy in one call |
+| `WS` | `/api/v1/boards/{board_id}/live` | Broadcast live changes to other viewers of the board |
+| `GET` | `/health` | Health check |
+
+## Inspiration
+
+Inspired by [Excalidraw](https://excalidraw.com).
+
+## Author
+
+**Sreeved V P**, frontend engineer (Angular, React, Rust). [GitHub](https://github.com/Sreevedvp)
